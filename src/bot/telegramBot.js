@@ -1,7 +1,12 @@
+const fs = require('fs');
+const path = require('path');
+const { exec } = require('child_process');
+const util = require('util');
+const execPromise = util.promisify(exec);
+
 const { getUserState, updateUserState, clearUserState } = require('../state/userState');
 const { extractTextFromPDF } = require('../utils/pdfExtractor');
-const { generateResumePDF } = require('../utils/pdfGenerator');
-const { generateAnalysisAndTemplates } = require('../ai/gemini');
+const { generateAnalysisOnly, generateLatexResume } = require('../ai/gemini');
 
 function setupBot(bot) {
   bot.onText(/\/start/, (msg) => {
@@ -38,48 +43,37 @@ First, please send me the **Job Description** you are targeting.`;
       try {
         const processingMsg = await bot.sendMessage(chatId, "⏳ Downloading and analyzing. This might take a minute...");
 
-        // 1. Download PDF
+        // Download and Extract
         const fileLink = await bot.getFileLink(document.file_id);
         const response = await fetch(fileLink);
         if (!response.ok) throw new Error("Failed to download PDF from Telegram.");
         
         const arrayBuffer = await response.arrayBuffer();
         const pdfBuffer = Buffer.from(arrayBuffer);
-
-        // 2. Extract Text
         const resumeText = await extractTextFromPDF(pdfBuffer);
-        if (!resumeText.trim()) {
-          return bot.sendMessage(chatId, "Could not extract text from the PDF. Please ensure it contains selectable text.");
-        }
+        if (!resumeText.trim()) return bot.sendMessage(chatId, "Could not extract text from the PDF.");
 
-        bot.editMessageText("🤖 AI is analyzing your resume against the Job Description and writing 4 tailored templates...", { chat_id: chatId, message_id: processingMsg.message_id });
+        bot.editMessageText("🤖 AI is analyzing your resume against the Job Description...", { chat_id: chatId, message_id: processingMsg.message_id });
 
-        // 3. AI Analysis & Template Generation
-        const analysis = await generateAnalysisAndTemplates(state.jobDescription, resumeText);
+        // Analyze
+        const analysis = await generateAnalysisOnly(state.jobDescription, resumeText);
         updateUserState(chatId, { step: 'AWAITING_CHOICE', resumeText, analysis });
 
-        // 4. Send Analysis Summary
+        // Send Analysis
         const summaryText = `✅ **Analysis Complete!**
 **Match Score:** ${analysis.score}/10
-
-**Missing Skills Needed:**
-${analysis.missing_skills && analysis.missing_skills.length > 0 ? analysis.missing_skills.slice(0, 3).map(s => '• ' + s).join('\n') : 'None!'}
-
-**Top Strengths:**
-${analysis.strengths && analysis.strengths.length > 0 ? analysis.strengths.slice(0, 2).map(s => '• ' + s).join('\n') : 'N/A'}`;
+**Missing Skills:** ${analysis.missing_skills.length > 0 ? analysis.missing_skills.join(', ') : 'None!'}
+**Top Strengths:** ${analysis.strengths.length > 0 ? analysis.strengths.join(', ') : 'N/A'}`;
 
         await bot.sendMessage(chatId, summaryText, { parse_mode: 'Markdown' });
 
-        // 5. Ask for Template Choice
-        const choicePrompt = `✨ **I've also rewritten your resume into 4 distinct templates tailored for this role!**
+        // Ask for Template Choice
+        const choicePrompt = `✨ **I can now generate a beautifully formatted resume based on premium LaTeX templates!**
 
-**Template A:** Modern Minimalist
-**Template B:** Executive Professional
-**Template C:** Creative Detail-Oriented
-**Template D:** ATS-Optimized Hybrid
-
-➡️ **Which template do you choose?**
-Please reply with exactly **A**, **B**, **C**, or **D** to generate your final ATS-friendly PDF.`;
+Please choose a format by replying with **1**, **2**, or **3**:
+- **1**: Classic Academic / Minimalist (temp1)
+- **2**: Executive Professional (temp2)
+- **3**: Modern Standard (temp3)`;
 
         await bot.sendMessage(chatId, choicePrompt, { parse_mode: 'Markdown' });
 
@@ -91,38 +85,47 @@ Please reply with exactly **A**, **B**, **C**, or **D** to generate your final A
     } 
     
     else if (state.step === 'AWAITING_CHOICE') {
-      if (!text) return bot.sendMessage(chatId, "Please reply with A, B, C, or D.");
+      if (!text) return bot.sendMessage(chatId, "Please reply with 1, 2, or 3.");
 
-      const choice = text.trim().toUpperCase();
-      const validChoices = ['A', 'B', 'C', 'D'];
+      const choice = text.trim();
+      const validChoices = ['1', '2', '3'];
 
       if (!validChoices.includes(choice)) {
-        return bot.sendMessage(chatId, "Invalid choice. Please reply with exactly A, B, C, or D.");
+        return bot.sendMessage(chatId, "Invalid choice. Please reply with exactly 1, 2, or 3.");
       }
 
       try {
-        await bot.sendMessage(chatId, `📄 Generating your final customized PDF for **Template ${choice}**...`, { parse_mode: 'Markdown' });
+        await bot.sendMessage(chatId, `📄 Generating your flawless LaTeX resume tailored to Template **${choice}**... This will take a moment so I can write and compile the code!`, { parse_mode: 'Markdown' });
 
-        const templateKey = `template${choice}`;
-        const chosenTemplateText = state.analysis[templateKey];
+        // Read Template
+        const templatePath = path.join(__dirname, '..', 'templates', `temp${choice}.tex`);
+        const templateContent = fs.readFileSync(templatePath, 'utf8');
 
-        // Generate Final PDF
-        const reportBuffer = await generateResumePDF(chosenTemplateText, choice);
+        // AI Injection
+        const filledLatex = await generateLatexResume(state.jobDescription, state.resumeText, templateContent);
 
-        await bot.sendDocument(chatId, reportBuffer, {
-          caption: `Here is your beautifully rewritten resume using **Template ${choice}**! 🎉\n\nYou can reply with another letter (A, B, C, D) to get another template format, or type /start to analyze another job.`,
+        // Compile LaTeX
+        const tempFilename = `resume_${chatId}_${Date.now()}`;
+        const texPath = path.join('/tmp', `${tempFilename}.tex`);
+        const pdfPath = path.join('/tmp', `${tempFilename}.pdf`);
+        
+        fs.writeFileSync(texPath, filledLatex);
+
+        // Compile with tectonic
+        await execPromise(`./tectonic ${texPath}`, { cwd: path.join(__dirname, '..', '..') });
+
+        // Send PDF
+        await bot.sendDocument(chatId, fs.createReadStream(pdfPath), {
+          caption: `✅ Here is your beautifully rewritten resume using **Template ${choice}**! 🎉\n\nYou can reply with **1, 2, or 3** to try a different layout, or type /start to analyze another job.`,
           parse_mode: 'Markdown'
         }, {
-          filename: `Tailored_Resume_Template_${choice}.pdf`,
+          filename: `Professional_Resume_${choice}.pdf`,
           contentType: 'application/pdf'
         });
 
-        // Do not clear state here, so the user can choose another template!
-
       } catch (error) {
-        console.error("Error generating chosen PDF:", error);
-        bot.sendMessage(chatId, "Sorry, an error occurred while generating your template. Type /start to try again.");
-        clearUserState(chatId);
+        console.error("Error generating LaTeX PDF:", error);
+        bot.sendMessage(chatId, "Sorry, my LaTeX compiler ran into an error generating that specific template format. Please try another number (1, 2, 3).");
       }
     }
   });

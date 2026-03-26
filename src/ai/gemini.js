@@ -3,64 +3,23 @@ const { GoogleGenerativeAI } = require('@google/generative-ai');
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
 /**
- * Analyzes a resume against a JD and generates 4 templates.
- * @param {string} jobDescription 
- * @param {string} resumeText 
- * @returns {Promise<Object>} The structured JSON analysis and templates
+ * Parses the resume against JD just to provide feedback.
  */
-async function generateAnalysisAndTemplates(jobDescription, resumeText) {
+async function generateAnalysisOnly(jobDescription, resumeText) {
   const model = genAI.getGenerativeModel({
     model: "gemini-2.5-flash",
-    generationConfig: {
-      responseMimeType: "application/json",
-    }
+    // Enforce JSON output format
+    generationConfig: { responseMimeType: "application/json" }
   });
 
   const prompt = `
-You are an expert ATS (Applicant Tracking System) career coach and formatting specialist.
-
-TASK 1: ANALYSIS
-Compare the provided resume against the job description. Find missing skills, strengths, and areas to improve.
-
-TASK 2: REWRITE & FORMATTING
-Convert the raw resume into a clean, modern, and professional resume tailored to the job description.
-Use proper sections like:
-- Name & Contact Information
-- Summary / Objective
-- Skills
-- Projects
-- Experience (if any)
-- Education
-
-Improve formatting:
-- Use bullet points instead of paragraphs for descriptions.
-- Keep sentences concise and impactful.
-- Use action verbs (Built, Developed, Designed, Implemented, etc.).
-
-Enhance content:
-- Rewrite weak lines to sound more professional.
-- Add measurable impact where possible (e.g., "improved performance by 30%").
-- Keep it within 1 page (or max 2 if needed).
-- Maintain a clean structure with proper spacing and alignment.
-
-Provide 4 completely rewritten versions of the full resume using these distinct styles (ONLY adjust wording styles, maintain the exact section structures!):
-- Template A: Modern Minimalist
-- Template B: Executive Professional
-- Template C: Creative Detail-Oriented
-- Template D: ATS-Optimized Hybrid
-
-OUTPUT REQUIREMENT:
-You MUST output a JSON object EXACTLY matching this structure, with NO extra text:
+You are an expert ATS career coach. Compare the provided resume against the job description. Find missing skills, strengths, and areas to improve.
+OUTPUT REQUIREMENT: Output a JSON object EXACTLY matching this structure:
 {
   "score": <number between 0 and 10>,
   "missing_skills": ["skill1", "skill2"],
   "strengths": ["strength1", "strength2"],
-  "suggestions": ["suggestion1", "suggestion2"],
-  "improved_points": ["improved bullet 1", "improved bullet 2"],
-  "templateA": "# Name\\n\\n## Summary\\n...",
-  "templateB": "# Name\\n\\n## Summary\\n...",
-  "templateC": "# Name\\n\\n## Summary\\n...",
-  "templateD": "# Name\\n\\n## Summary\\n..."
+  "suggestions": ["suggestion1", "suggestion2"]
 }
 
 Job Description:
@@ -69,15 +28,51 @@ ${jobDescription}
 Resume Data:
 ${resumeText}
 `;
-
-  try {
-    const result = await model.generateContent(prompt);
-    const text = result.response.text();
-    return JSON.parse(text);
-  } catch (error) {
-    console.error("Error calling Gemini API:", error);
-    throw new Error("Failed to analyze resume with AI.");
-  }
+  const result = await model.generateContent(prompt);
+  return JSON.parse(result.response.text());
 }
 
-module.exports = { generateAnalysisAndTemplates };
+/**
+ * Injects resume tailored data into the provided LaTeX template.
+ */
+async function generateLatexResume(jobDescription, resumeText, latexTemplate) {
+  const model = genAI.getGenerativeModel({
+    model: "gemini-2.5-flash",
+  });
+
+  const prompt = `
+You are an expert LaTeX developer and professional Resume formatting specialist.
+
+TASK:
+I will provide you with a raw LaTeX Resume Template, a Job Description, and a User's Resume. 
+Your job is to COMPLETELY FILL OUT the LaTeX template with the user's information, beautifully tailored to the Job Description.
+
+FORMATTING RULES:
+1. ONLY USE the structure and macros provided in the provided LaTeX template. Do not invent new packages or commands.
+2. Ensure the resulting LaTeX is 100% syntactically correct and will compile without errors.
+3. Escape any special LaTeX characters (like %, &, $, #, _) present in the user's text!
+4. Write concise, achievement-driven bullet points with strong action verbs.
+5. Keep the length appropriate (usually 1 page).
+
+OUTPUT:
+Return ONLY the raw, perfectly valid LaTeX code. DO NOT wrap it in markdown block quotes (e.g. \`\`\`latex). Start immediately with \`\\documentclass\` or the first line of the given template, and end exactly with \`\\end{document}\`.
+
+===== Job Description =====
+${jobDescription}
+
+===== User Resume =====
+${resumeText}
+
+===== The LaTeX Template to Fill In =====
+${latexTemplate}
+`;
+  const result = await model.generateContent(prompt);
+  let text = result.response.text();
+  // Clean potential markdown blocks just in case
+  if (text.startsWith('\`\`\`')) {
+    text = text.replace(/^\`\`\`(latex|tex)?\\n/, '').replace(/\\n\`\`\`$/, '');
+  }
+  return text.trim();
+}
+
+module.exports = { generateAnalysisOnly, generateLatexResume };
